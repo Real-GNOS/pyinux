@@ -9,8 +9,12 @@
  */
 '''
 
+import atexit
 import os
 import sys
+
+_SAVED_TTY = None
+_TTY_ATEXIT_REGISTERED = False
 
 
 # Report whether a stream is an interactive terminal.
@@ -35,6 +39,41 @@ def ensure_sane_tty() -> bool:
                            stdin=sys.stdin, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=5)
         return r.returncode == 0
+    except Exception:
+        return False
+
+
+# Snapshot the current termios attributes so exit can put the tty back exactly
+# as it was before PySpOS ran, rather than applying stty's generic preset.
+def save_tty(stream=None) -> bool:
+    global _SAVED_TTY, _TTY_ATEXIT_REGISTERED
+    try:
+        if os.name != "posix":
+            return False
+        import termios
+        fd = (stream or sys.stdin).fileno()
+        attrs = termios.tcgetattr(fd)
+        if _SAVED_TTY is None:
+            _SAVED_TTY = (fd, attrs)
+        if not _TTY_ATEXIT_REGISTERED:
+            atexit.register(restore_tty)
+            _TTY_ATEXIT_REGISTERED = True
+        return True
+    except Exception:
+        return False
+
+
+# Restore the saved termios snapshot; fall back to stty sane when none exists.
+def restore_tty() -> bool:
+    try:
+        if os.name != "posix":
+            return False
+        if _SAVED_TTY is not None:
+            import termios
+            fd, attrs = _SAVED_TTY
+            termios.tcsetattr(fd, termios.TCSADRAIN, attrs)
+            return True
+        return ensure_sane_tty()
     except Exception:
         return False
 

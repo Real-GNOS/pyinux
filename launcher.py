@@ -15,6 +15,12 @@ import os
 import sys
 import time
 
+# Verified slots are immutable: importing a module from a slot writes
+# __pycache__/*.pyc into it, which then fails verify_tree on the next boot.
+# Disable bytecode writes here and inherit the setting in child interpreters.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+
 
 # Return the current wall-clock time for the boot timestamp.
 def get_boot_time():
@@ -222,10 +228,15 @@ def main(argv=None):
         _log(f"错误: 找不到 main.py: {main_py}", failed=True)
         return 1
 
+    if system_path not in sys.path:
+        sys.path.insert(0, system_path)
+    import ttyutil
+    ttyutil.save_tty()
     try:
         manager = _prepare_runtime(root_dir, system_path, selection, locked, args)
     except Exception as exc:
         _log(f"运行环境初始化失败: {exc}", failed=True)
+        ttyutil.restore_tty()
         return 1
 
     if args.slot is not None:
@@ -248,9 +259,13 @@ def main(argv=None):
             import traceback
             traceback.print_exc()
             return 1
+        finally:
+            ttyutil.restore_tty()
         return 0
     try:
         result = hotreset_env.run(pinned_slot=args.slot)
+    except KeyboardInterrupt:
+        result = 130
     except Exception as exc:
         _log(f"启动失败: {exc}", failed=True)
         import traceback
@@ -259,6 +274,7 @@ def main(argv=None):
     finally:
         if manager:
             manager.shutdown()
+        ttyutil.restore_tty()
     return int(result or 0)
 
 

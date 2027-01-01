@@ -11,6 +11,7 @@
 
 import os
 import sys
+import signal
 import subprocess
 import time
 
@@ -88,80 +89,149 @@ def _set_comm(name):
 # half-initialized state, which corrupted name resolution: builtins such as
 # open came back as None inside already-imported modules, and secure_boot
 # verification then died with "TypeError: 'NoneType' object is not callable".
+# Interactive shells ignore job-control signals so Ctrl+\ and Ctrl+Z cannot kill
+# or suspend the prompt. SIGINT stays handled by Python so it interrupts the
+# current line or builtin instead of terminating the shell.
+def configure_shell_signals():
+    saved = {}
+    for signame in ("SIGQUIT", "SIGTSTP", "SIGTTIN", "SIGTTOU"):
+        signum = getattr(signal, signame, None)
+        if signum is None:
+            continue
+        try:
+            saved[signum] = signal.signal(signum, signal.SIG_IGN)
+        except Exception:
+            pass
+    try:
+        saved[signal.SIGINT] = signal.signal(signal.SIGINT, signal.default_int_handler)
+    except Exception:
+        pass
+    # Let terminating signals unwind through finally/atexit so the tty is restored.
+    for signame in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, signame, None)
+        if signum is None:
+            continue
+        try:
+            saved[signum] = signal.signal(
+                signum, lambda s, _f: (_ for _ in ()).throw(SystemExit(128 + s)))
+        except Exception:
+            pass
+    return saved
+
+
+# The supervisor shares the foreground process group with the kernel child, so
+# without ignoring SIGINT a Ctrl+C meant for a command or prompt would also kill
+# the supervisor and shut PySpOS down.
+def configure_supervisor_signals():
+    saved = {}
+    for signame in ("SIGINT", "SIGQUIT", "SIGTSTP"):
+        signum = getattr(signal, signame, None)
+        if signum is None:
+            continue
+        try:
+            saved[signum] = signal.signal(signum, signal.SIG_IGN)
+        except Exception:
+            pass
+    return saved
+
+
+def _restore_signals(saved):
+    for signum, handler in saved.items():
+        try:
+            signal.signal(signum, handler)
+        except Exception:
+            pass
+
+
 def _boot_kernel():
     _set_comm(SHELL_ARGV0)
     sys._launcher_detected = True
-    import kernel
-    kernel.loop()
+    import ttyutil
+    ttyutil.ensure_sane_tty()
+    ttyutil.save_tty()
+    saved_signals = configure_shell_signals()
+    try:
+        import kernel
+        kernel.loop()
+    finally:
+        _restore_signals(saved_signals)
+        ttyutil.restore_tty()
 
 
 # Supervise the shell child, restarting it for as long as a hot restart is
 # requested.
 def run(pinned_slot=None):
     from service_manager import ServiceManager, Unit
+    import ttyutil
+    ttyutil.save_tty()
+    saved_signals = configure_supervisor_signals()
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
-    while True:
-        context = {"child": None}
-        manager = ServiceManager()
+    try:
+        while True:
+            context = {"child": None}
+            manager = ServiceManager()
 
-        # Verify each boot before launching a fresh interpreter.
-        def verify():
-            _verify_boot_context(pinned_slot)
-            clear_flag()
+            # Verify each boot before launching a fresh interpreter.
+            def verify():
+                _verify_boot_context(pinned_slot)
+                clear_flag()
 
-        # Return as soon as the child is created, then supervise its exit below.
-        def start():
-            child_env = os.environ.copy()
-            root_dir = os.path.dirname(script_dir)
-            python_paths = [p for p in (root_dir, script_dir)
-                            if p and os.path.isdir(p)]
-            old_pythonpath = child_env.get("PYTHONPATH")
-            if old_pythonpath:
-                python_paths.append(old_pythonpath)
-            child_env["PYTHONPATH"] = os.pathsep.join(python_paths)
-            child_env[SUPERVISED_ENV] = "1"
-            # Keep the meaningful argv[0] separate from the Python executable.
-            child = subprocess.Popen(
-                [SHELL_ARGV0, '-u', os.path.abspath(__file__), '--kernel'],
-                executable=sys.executable,
-                cwd=script_dir,
-                stdin=sys.stdin,
-                stdout=sys.stdout,
-                stderr=sys.stderr,
-                env=child_env
-            )
-            context["child"] = child
-            return {"pid": child.pid}
+            # Return as soon as the child is created, then supervise its exit below.
+            def start():
+                child_env = os.environ.copy()
+                root_dir = os.path.dirname(script_dir)
+                python_paths = [p for p in (root_dir, script_dir)
+                                if p and os.path.isdir(p)]
+                old_pythonpath = child_env.get("PYTHONPATH")
+                if old_pythonpath:
+                    python_paths.append(old_pythonpath)
+                child_env["PYTHONPATH"] = os.pathsep.join(python_paths)
+                child_env[SUPERVISED_ENV] = "1"
+                # Keep the meaningful argv[0] separate from the Python executable.
+                child = subprocess.Popen(
+                    [SHELL_ARGV0, '-u', os.path.abspath(__file__), '--kernel'],
+                    executable=sys.executable,
+                    cwd=script_dir,
+                    stdin=sys.stdin,
+                    stdout=sys.stdout,
+                    stderr=sys.stderr,
+                    env=child_env
+                )
+                context["child"] = child
+                return {"pid": child.pid}
 
-        # Gracefully stop a still-running interpreter on supervision failure.
-        def stop():
-            child = context["child"]
-            if child is not None and child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+            # Gracefully stop a still-running interpreter on supervision failure.
+            def stop():
+                child = context["child"]
+                if child is not None and child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
 
-        manager.add(Unit("boot-verify.service", "Boot context verification", start=verify))
-        manager.add(Unit("runtime.service", "PySpOS runtime", kind="simple", start=start, stop=stop,
-                         requires=("boot-verify.service",), after=("boot-verify.service",)))
-        try:
-            manager.start("runtime.service")
-            return_code = context["child"].wait()
-            if check_flag():
-                manager.journal.write("runtime.service", "Restart requested; rebuilding runtime.")
-                continue
-            if return_code:
-                manager.journal.write("runtime.service", f"Runtime exited with status {return_code}.",
-                                      result="failed")
-            return return_code
-        except KeyboardInterrupt:
-            return 130
-        finally:
-            manager.shutdown()
+            manager.add(Unit("boot-verify.service", "Boot context verification", start=verify))
+            manager.add(Unit("runtime.service", "PySpOS runtime", kind="simple", start=start, stop=stop,
+                             requires=("boot-verify.service",), after=("boot-verify.service",)))
+            try:
+                manager.start("runtime.service")
+                return_code = context["child"].wait()
+                if check_flag():
+                    manager.journal.write("runtime.service", "Restart requested; rebuilding runtime.")
+                    continue
+                if return_code:
+                    manager.journal.write("runtime.service", f"Runtime exited with status {return_code}.",
+                                          result="failed")
+                return return_code
+            except KeyboardInterrupt:
+                return 130
+            finally:
+                manager.shutdown()
+    finally:
+        _restore_signals(saved_signals)
+        ttyutil.restore_tty()
 
 # Ask for a hot restart: set the flag and exit 42, letting the supervisor's loop
 # restart us.

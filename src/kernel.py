@@ -273,25 +273,22 @@ def _command_loop():
     if shell is not None:
         _process.block(shell.pid)
     while not _shell_stop_requested:
-        now = time.monotonic()
-        if last is not None:
-            _tick_scheduler((now - last) * 1000.0)
-        last = now
         try:
-            command = input(print_prompt())
-        except EOFError:
-            return
-        except KeyboardInterrupt:
-            print()
-            continue
-        if not command.strip():
-            continue
-        try:
+            now = time.monotonic()
+            if last is not None:
+                _tick_scheduler((now - last) * 1000.0)
+            last = now
+            try:
+                command = input(print_prompt())
+            except EOFError:
+                return
+            if not command.strip():
+                continue
             # Wake the shell for the command itself and park it again after, so
             # the intervals it is charged are the ones it really spent running.
-            if shell is not None:
-                _process.unblock(shell.pid)
             try:
+                if shell is not None:
+                    _process.unblock(shell.pid)
                 main.handle_command(command)
             finally:
                 if shell is not None:

@@ -139,6 +139,14 @@ def _run_spf_file(path):
 # and never exits. Tests that feed a pty by hand hide this path, bypassing EOF.
 def _child_main(payload, addr, src_dir, apps_dir, env, out_fd, in_fd,
                 parent_fds=()):
+    import signal
+    # The shell ignores job-control signals and ignores/handles SIGQUIT for its
+    # prompt; forked apps must get normal default dispositions back.
+    try:
+        signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    except Exception:
+        pass
     for fd in parent_fds:
         try:
             os.close(fd)
