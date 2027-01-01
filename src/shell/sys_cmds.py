@@ -523,6 +523,110 @@ def cmd_cat(args: str = ""):
     return 1 if failed else 0
 
 
+# klog prints the kernel ring buffer in dmesg style. Linux level names map onto
+# logk's DEBUG/INFO/WARN/ERROR severities.
+_KLOG_LEVEL_ALIASES = {
+    "emerg": "ERROR", "alert": "ERROR", "crit": "ERROR", "err": "ERROR",
+    "error": "ERROR", "panic": "ERROR",
+    "warn": "WARN", "warning": "WARN",
+    "notice": "INFO", "info": "INFO",
+    "debug": "DEBUG",
+}
+
+
+# Format one ring-buffer entry like Linux dmesg (or dmesg -T / --notime / -x).
+def _format_klog_entry(entry, ctime=False, notime=False, decode=False):
+    parts = []
+    if not notime:
+        if ctime:
+            import time as _time
+            stamp = _time.strftime("%Y-%m-%d %H:%M:%S",
+                                   _time.localtime(entry["epoch"]))
+            parts.append(f"[{stamp}]")
+        else:
+            parts.append(f"[{entry['timestamp']:10.6f}]")
+    if decode:
+        parts.append(f"{entry['level'].lower()}")
+    parts.append(f"{entry['module']}: {entry['message']}")
+    return " ".join(parts)
+
+
+# Klog reads the kernel ring buffer, with dmesg-like options.
+def cmd_klog(args: str = ""):
+    import shlex
+    import logk
+    usage = "用法: klog [-n N] [-p 级别[,级别...]] [-T] [--notime] [-x] [-c | -C]\n"
+    try:
+        tokens = shlex.split(args) if args else []
+    except ValueError:
+        tokens = args.split() if args else []
+
+    last = None
+    levels = None
+    ctime = notime = decode = False
+    clear_only = clear_after = False
+
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        value = None
+        if token.startswith("--") and "=" in token:
+            token, value = token.split("=", 1)
+        if token in ("-n", "--last"):
+            if value is None:
+                i += 1
+                value = tokens[i] if i < len(tokens) else None
+            try:
+                last = int(value)
+            except (TypeError, ValueError):
+                last = -1
+            if last < 0:
+                printk.error(f"klog: 无效的 -n 行数: {value}\n{usage}")
+                return 1
+        elif token in ("-p", "--level"):
+            if value is None:
+                i += 1
+                value = tokens[i] if i < len(tokens) else None
+            names = [n.strip().lower() for n in (value or "").split(",") if n.strip()]
+            unknown = [n for n in names if n not in _KLOG_LEVEL_ALIASES]
+            if not names or unknown:
+                printk.error(f"klog: 无效日志级别: {', '.join(unknown) or value}\n{usage}")
+                return 1
+            levels = { _KLOG_LEVEL_ALIASES[n] for n in names }
+        elif token in ("-T", "--ctime"):
+            ctime = True
+        elif token == "--notime":
+            notime = True
+        elif token in ("-x", "--decode"):
+            decode = True
+        elif token == "-c":
+            clear_after = True
+        elif token in ("-C", "--clear"):
+            clear_only = True
+        elif token in ("-h", "--help"):
+            print(usage, end="")
+            return 0
+        else:
+            printk.error(f"klog: 无法识别的参数: {token}\n{usage}")
+            return 1
+        i += 1
+
+    if clear_only:
+        logk.ring_clear()
+        return 0
+
+    entries = logk.ring_entries()
+    if levels is not None:
+        entries = [e for e in entries if e["level"] in levels]
+    if last is not None:
+        entries = entries[-last:] if last else []
+    for entry in entries:
+        print(_format_klog_entry(entry, ctime=ctime, notime=notime, decode=decode))
+    if clear_after:
+        logk.ring_clear()
+    return 0
+
+
 # Grep [-ivncq] filters lines by substring; without a file it reads piped input.
 # With -q it stops at the first match, which is what makes grep -q close a pipe early.
 def cmd_grep(args: str = ""):

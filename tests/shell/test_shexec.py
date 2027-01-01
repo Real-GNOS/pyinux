@@ -199,6 +199,57 @@ def test_cat_posix_behavior(tmp_path, monkeypatch):
     assert status == 1
 
 
+# klog / dmesg read the kernel ring buffer with dmesg-style levels and timestamps.
+def test_klog_ring_buffer_and_flags(tmp_path, monkeypatch):
+    import logk
+    logk.ring_clear()
+    try:
+        logk.printl("testmod", "info message", level="INFO")
+        logk.printl("testmod", "WARN: warn message", level="WARN")
+        logk.printl("testmod", "err message", level="ERROR")
+
+        status, out = shexec.run_line("klog", capture=True)
+        text = out.decode("utf-8")
+        assert status == 0
+        assert "testmod: info message" in text
+        assert "testmod: err message" in text
+
+        # dmesg alias and Linux level names
+        status, out = shexec.run_line("dmesg -p err -n 5", capture=True)
+        text = out.decode("utf-8")
+        assert status == 0
+        assert "err message" in text
+        assert "info message" not in text
+        assert "warn message" not in text
+
+        status, out = shexec.run_line("klog -p info --notime", capture=True)
+        text = out.decode("utf-8")
+        assert status == 0
+        assert "testmod: info message" in text
+        assert "[" not in text
+
+        status, out = shexec.run_line("klog -x -n 1", capture=True)
+        assert "error" in out.decode("utf-8")
+
+        # -c prints then clears the buffer
+        status, out = shexec.run_line("klog -c", capture=True)
+        assert "err message" in out.decode("utf-8")
+        assert logk.ring_entries() == []
+
+        # -C clears without printing; invalid args return nonzero
+        logk.printl("testmod", "again", level="INFO")
+        status, out = shexec.run_line("klog -C", capture=True)
+        assert out == b""
+        assert logk.ring_entries() == []
+
+        status, _ = shexec.run_line("klog -n not-a-number", capture=True)
+        assert status != 0
+        status, _ = shexec.run_line("klog --bogus", capture=True)
+        assert status != 0
+    finally:
+        logk.ring_clear()
+
+
 # Builtins that fail report a nonzero status, so && chains stop like bash.
 def test_failing_builtins_set_status(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

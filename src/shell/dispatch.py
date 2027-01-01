@@ -126,6 +126,7 @@ _REG = [
     ("sysmon", proc_cmds.cmd_sysmon, "系统总览（版本/槽位/进程/OTA）", "sysmon", "system", [], False),
     ("service", service_cmds.cmd_service, "管理系统服务与依赖", "service <unit> start|stop|restart|status|logs", "system", ["systemctl"], True),
     ("journalctl", service_cmds.cmd_journalctl, "查看服务日志", "journalctl [-u <unit>]", "system", [], True),
+    ("klog", sys_cmds.cmd_klog, "查看内核日志环形缓冲区（类 dmesg）", "klog [-n N] [-p 级别] [-T] [--notime] [-x] [-c|-C]", "system", ["dmesg"], True),
     ("gui", cmd_gui, "启动桌面与 PTY shell", "gui", "system", [], False),
     # file
     ("ls", sys_cmds.cmd_ls, "列出目录内容", "ls", "file", ["dir"], False),
