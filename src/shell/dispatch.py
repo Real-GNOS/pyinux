@@ -130,7 +130,7 @@ _REG = [
     # file
     ("ls", sys_cmds.cmd_ls, "列出目录内容", "ls", "file", ["dir"], False),
     ("cd", sys_cmds.cmd_cd, "切换目录", "cd [路径]", "file", [], True),
-    ("cat", sys_cmds.cmd_cat, "打印文件", "cat <文件>", "file", [], True),
+    ("cat", sys_cmds.cmd_cat, "连接文件和标准输入并输出", "cat [-u] [文件...]", "file", [], True),
     ("grep", sys_cmds.cmd_grep, "过滤文本", "grep [-ivncq] <模式> [文件]", "file", [], True),
     # text
     ("wc", filter_cmds.cmd_wc, "统计行/词/字节", "wc [-lwc] [文件...]", "text", [], True),

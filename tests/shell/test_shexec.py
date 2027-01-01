@@ -169,6 +169,36 @@ def test_stderr_redirect_keeps_stdout(tmp_path, monkeypatch):
     assert captured == "h2\n".encode("utf-8")
 
 
+# cat follows POSIX: verbatim concatenation, '-' for stdin, default stdin, and nonzero status on errors.
+def test_cat_posix_behavior(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("foo", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("bar\n", encoding="utf-8")
+
+    status, out = shexec.run_line("cat a.txt b.txt", capture=True)
+    assert status == 0
+    assert out.decode("utf-8") == "foobar\n"
+
+    status, out = shexec.run_line("echo mid | cat a.txt - b.txt", capture=True)
+    assert status == 0
+    assert out.decode("utf-8") == "foomid\nbar\n"
+
+    status, out = shexec.run_line("cat -- a.txt", capture=True)
+    assert status == 0
+    assert out == b"foo"
+
+    status, out = shexec.run_line("cat missing.txt a.txt", capture=True)
+    assert status == 1
+    assert "foo" in out.decode("utf-8")
+
+    assert "1" in run("cat missing.txt; echo $?")
+    status, _ = shexec.run_line("cat -Z", capture=True)
+    assert status == 1
+    (tmp_path / "adir").mkdir()
+    status, _ = shexec.run_line("cat adir", capture=True)
+    assert status == 1
+
+
 # Builtins that fail report a nonzero status, so && chains stop like bash.
 def test_failing_builtins_set_status(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

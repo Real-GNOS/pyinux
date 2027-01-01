@@ -446,33 +446,80 @@ def cmd_whoami():
         printk.error(f"whoami: {e}\n")
 
 
-# Cat prints files, or the piped input when given no argument and stdin is not a terminal.
+# Cat concatenates files and stdin operands to stdout verbatim, like POSIX cat.
+# With no operands (or an operand of "-") it reads standard input; a failure on
+# one operand is reported and skipped while the remaining operands still run.
 def cmd_cat(args: str = ""):
     import shlex
+    import sys
+    import stdinctx
     try:
         tokens = shlex.split(args) if args else []
     except ValueError:
         tokens = args.split() if args else []
-    if not tokens:
-        import stdinctx
-        if not stdinctx.is_tty():
-            print(stdinctx.read_text(), end="")
-            return 0
-        printk.error("用法: cat <文件>\n")
-        return 1
+
+    operands = []
+    end_of_options = False
+    for token in tokens:
+        if end_of_options or token == "-" or not token.startswith("-"):
+            operands.append(token)
+        elif token == "--":
+            end_of_options = True
+        elif token == "-u":
+            continue  # POSIX -u (unbuffered output) is a no-op here
+        else:
+            printk.error(f"cat: 非法选项: {token}\n")
+            printk.error("用法: cat [-u] [文件...] （无文件或 '-' 时读取标准输入）\n")
+            return 1
+    if not operands:
+        operands = ["-"]
+
+    def write_stdout(chunk):
+        print(chunk, end="")
+        sys.stdout.flush()
+
+    def read_stdin():
+        if stdinctx.suppressed() or sys.stdin is None:
+            return True
+        try:
+            if stdinctx.is_tty():
+                for line in sys.stdin:
+                    write_stdout(line)
+            else:
+                while True:
+                    chunk = sys.stdin.read(65536)
+                    if not chunk:
+                        break
+                    write_stdout(chunk)
+            return True
+        except (OSError, IOError) as exc:
+            printk.error(f"cat: 标准输入读取失败: {exc}\n")
+            return False
+
     failed = False
-    for name in tokens:
+    for name in operands:
+        if name == "-":
+            if not read_stdin():
+                failed = True
+            continue
         if not main.is_safe_filename(name):
-            printk.error("错误：文件名不允许包含 ../ 或绝对路径\n")
+            printk.error(f"cat: {name}: 文件名不允许包含 ../ 或绝对路径\n")
             failed = True
             continue
-        text = fs.cat_file(name)
-        if text is None:
-            printk.error(f"cat: 未找到文件: {name}\n")
+        if os.path.isdir(os.path.join(os.getcwd(), name)):
+            printk.error(f"cat: {name}: 是一个目录\n")
             failed = True
-        else:
-            print(text, end='' if text.endswith('\n') else '\n')
-    print()
+            continue
+        try:
+            with open(os.path.join(os.getcwd(), name), "r", encoding="utf-8") as stream:
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    write_stdout(chunk)
+        except (OSError, UnicodeDecodeError) as exc:
+            printk.error(f"cat: 无法读取 {name}: {exc}\n")
+            failed = True
     return 1 if failed else 0
 
 
