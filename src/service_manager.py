@@ -65,7 +65,7 @@ def _terminal_colours():
 
 # Store bounded structured entries and print systemd-style boot status lines.
 class Journal:
-    def __init__(self, emit=print, limit=2048, color=None):
+    def __init__(self, emit=None, limit=2048, color=None):
         self.entries = deque(maxlen=limit)
         self.emit = emit
         self.color = _terminal_colours() if color is None else bool(color)

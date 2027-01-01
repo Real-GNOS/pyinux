@@ -177,12 +177,31 @@ def get_system_username() -> str:
 
     raise RuntimeError("无法获取用户名")
 
+# Return the working directory, or recover to the system directory when the
+# current directory was deleted underneath the shell (so os.getcwd() stops
+# raising ENOENT and the prompt loop never spins on exceptions).
+def _safe_cwd():
+    try:
+        return os.getcwd()
+    except OSError:
+        fallback = os.environ.get("PYSPOS_BOOT_SYSTEM") or main.script_dir
+        if not os.path.isdir(fallback):
+            fallback = os.path.expanduser("~")
+        if not os.path.isdir(fallback):
+            fallback = os.sep
+        try:
+            os.chdir(fallback)
+        except OSError:
+            pass
+        return fallback
+
+
 # Print the two-line prompt and return the line the input call needs as its
 # argument.
 def print_prompt():
     import syslocale
     # Read the working directory live so that cd shows up at once.
-    current_dir_name = os.path.basename(os.getcwd())
+    current_dir_name = os.path.basename(_safe_cwd())
     # OOBE may set a display name; fall back to the system user (bootcfg may lack the key).
     username = main.bootcfg.get('display_name') or get_system_username()
     current_time = syslocale.now_str("%H:%M:%S")

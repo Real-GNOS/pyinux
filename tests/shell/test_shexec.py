@@ -250,6 +250,36 @@ def test_klog_ring_buffer_and_flags(tmp_path, monkeypatch):
         logk.ring_clear()
 
 
+# rm refuses to delete cwd (GNU rm semantics), and a cwd deleted externally is recovered by prompt/cd.
+def test_rm_cwd_guard_and_deleted_cwd_recovery(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYSPOS_BOOT_SYSTEM", str(tmp_path))
+    main.handle_command("mkdir boom")
+    main.handle_command("cd boom")
+    boom = tmp_path / "boom"
+    assert os.getcwd() == str(boom)
+
+    assert run("rm -rf .")  # refused
+    assert boom.is_dir()
+    assert os.getcwd() == str(boom)
+
+    # Simulate an external process removing the shell's cwd
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    os.chdir(nested)
+    os.rmdir(nested)
+
+    import kernel
+    prompt = kernel.print_prompt()
+    assert "$" in prompt or "#" in prompt
+    assert os.getcwd() == str(tmp_path)
+
+    # Shell loop handles repeated prompts cleanly instead of an exception flood
+    monkeypatch.setattr("builtins.input", lambda _p="": (_ for _ in ()).throw(EOFError))
+    kernel._shell_stop_requested = False
+    kernel._command_loop()
+
+
 # Builtins that fail report a nonzero status, so && chains stop like bash.
 def test_failing_builtins_set_status(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)

@@ -196,20 +196,17 @@ def cmd_ls(args: str = ""):
 
 # Change the working directory, keeping OLDPWD so cd - works.
 def cmd_cd(path: str = None):
-    # change the working directory
-    if path is None or path.strip() == "":
-        # with no argument, go to the home directory
-        path = os.path.expanduser("~")
-    
+    # remember the current directory (tolerate a deleted cwd so cd can recover)
+    try:
+        old_cwd = os.getcwd()
+    except OSError:
+        old_cwd = os.environ.get("OLDPWD") or os.path.expanduser("~")
+
     # handle the special paths
-    if path == "-":
-        # go back to the previous directory
-        path = os.environ.get("OLDPWD", os.getcwd())
-    elif path == "~":
+    if path is None or path.strip() == "" or path == "~":
         path = os.path.expanduser("~")
-    
-    # remember the current directory
-    old_cwd = os.getcwd()
+    elif path == "-":
+        path = os.environ.get("OLDPWD") or old_cwd
     
     try:
         # try to change directory
@@ -299,6 +296,18 @@ def _rm_one(target: str, recursive: bool, force: bool):
 
     # resolve the absolute path
     full_path = os.path.abspath(target)
+
+    # Like GNU rm, never delete "." / ".." or an ancestor of the cwd itself:
+    # deleting the cwd from under the shell leaves every later getcwd failing.
+    try:
+        cwd_real = os.path.realpath(os.getcwd())
+        target_real = os.path.realpath(full_path)
+    except OSError:
+        cwd_real = target_real = None
+    if cwd_real and target_real and (
+            target_real == cwd_real or cwd_real.startswith(target_real + os.sep)):
+        printk.error(f"rm: 拒绝删除当前目录或其上级目录: '{target}'\n")
+        return 1
 
     # check whether the file or directory exists
     if not os.path.exists(full_path):
@@ -435,7 +444,11 @@ def cmd_openspf(app_name: str):
 
 # Print the current working directory.
 def cmd_pwd():
-    print(os.getcwd() + "\n")
+    try:
+        print(os.getcwd() + "\n")
+    except OSError as exc:
+        printk.error(f"pwd: {exc}\n")
+        return 1
 
 
 # Print the system user name.

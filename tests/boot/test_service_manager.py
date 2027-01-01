@@ -262,3 +262,13 @@ def test_lifecycle_actions_confirm_instead_of_dumping_state(tmp_path, capsys):
 
     assert cmd_service("stop test") == 0
     assert "已停止 test.service" in capsys.readouterr().out
+
+
+# Default journal records service transitions for journalctl without printing systemd badges.
+def test_default_journal_is_silent_on_console(capsys):
+    service = ServiceManager()
+    service.journal.write("demo.service", "Started demo.service - Demo service.", result="success")
+    assert capsys.readouterr().out == ""
+    assert service.journal.lines() == [
+        line for line in service.journal.lines() if "demo.service" in line]
+    assert len(service.journal.lines()) == 1
